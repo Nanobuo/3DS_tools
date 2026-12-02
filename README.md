@@ -2,9 +2,9 @@
 
 Convert and decrypt Nintendo 3DS titles on Windows, macOS and Linux.
 
-- **Formats:** `.3ds`/`.cci`, `.cia`, `.cxi`/`.cfa`
+- **Formats:** `.3ds`/`.cci`, `.cia`, `.cxi`/`.cfa` and Azahar's compressed `.zcci`/`.zcia`/`.zcxi`
 - **Decrypt** for Azahar/Citra (original, 7.x, New 3DS and seed crypto, encrypted CIAs)
-- **Convert** CCI ⇄ CIA, CXI → CIA/CCI
+- **Convert** CCI ⇄ CIA, CXI → CIA/CCI, and compress/decompress for Azahar
 - Batch queue with drag & drop, automatic updates, and a command-line version
 
 ## Download
@@ -23,6 +23,7 @@ and in Azahar/Citra's `sysdata` folder are found automatically.
 3dstools info game.3ds
 3dstools decrypt game.cia
 3dstools convert game.3ds --to cia --decrypt
+3dstools compress game.cia
 ```
 
 ## Building
@@ -35,4 +36,4 @@ cd app && npm install && npm run tauri dev
 
 ## License
 
-MIT. Thanks to [pyctr](https://github.com/ihaveamac/pyctr) and [3dsconv](https://github.com/ihaveamac/3dsconv) for format references.
+MIT. Thanks to [pyctr](https://github.com/ihaveamac/pyctr) and [3dsconv](https://github.com/ihaveamac/3dsconv) for format references, and to Azahar for the Z3DS format.

@@ -7,13 +7,39 @@ use crate::ncch::{self, NcchHeader};
 use crate::ncsd::NcsdHeader;
 use crate::smdh::{self, Smdh};
 use crate::util::{read_at, u16le, SubReader};
+use crate::z3ds;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-pub trait ReadSeek: Read + Seek {}
-impl<T: Read + Seek> ReadSeek for T {}
+pub trait ReadSeek: Read + Seek + Send {}
+impl<T: Read + Seek + Send> ReadSeek for T {}
+
+/// An opened input file, transparently decompressed if it is a Z3DS file.
+pub struct Input {
+    pub reader: Box<dyn ReadSeek>,
+    /// Uncompressed length.
+    pub len: u64,
+    pub compressed: bool,
+}
+
+pub fn open_input(path: &Path) -> Result<Input> {
+    let mut f = File::open(path)?;
+    let len = f.metadata()?.len();
+    let mut magic = [0u8; 4];
+    if len >= 0x20 {
+        f.read_exact(&mut magic)?;
+        f.seek(SeekFrom::Start(0))?;
+    }
+    if &magic == z3ds::MAGIC {
+        let r = z3ds::Reader::new(std::io::BufReader::with_capacity(1 << 20, f))?;
+        let len = r.header.uncompressed_size;
+        Ok(Input { reader: Box::new(r), len, compressed: true })
+    } else {
+        Ok(Input { reader: Box::new(f), len, compressed: false })
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -31,6 +57,16 @@ pub enum Format {
 impl Format {
     pub fn extension(self) -> &'static str {
         match self { Format::Cci => "cci", Format::Cia => "cia", Format::Cxi => "cxi", Format::Cfa => "cfa" }
+    }
+
+    /// Extension of the Z3DS-compressed variant used by Azahar.
+    pub fn compressed_extension(self) -> &'static str {
+        match self { Format::Cci => "zcci", Format::Cia => "zcia", Format::Cxi => "zcxi", Format::Cfa => "zcfa" }
+    }
+
+    /// Magic stored in the Z3DS header for this format.
+    pub fn z3ds_magic(self) -> [u8; 4] {
+        match self { Format::Cci => *b"NCSD", Format::Cia => *b"CIA\0", Format::Cxi | Format::Cfa => *b"NCCH" }
     }
 }
 
@@ -61,7 +97,12 @@ pub struct ContentInfo {
 pub struct GameInfo {
     pub path: String,
     pub format: Format,
+    /// Size on disk.
     pub size: u64,
+    /// Z3DS-compressed (.zcci/.zcia/.zcxi).
+    pub compressed: bool,
+    /// Size once decompressed.
+    pub uncompressed_size: u64,
     pub title_id: String,
     pub title_type: String,
     pub product_code: String,
@@ -131,13 +172,15 @@ fn content_info(index: u16, size: u64, s: &NcchSummary, cia_encrypted: bool) -> 
 
 /// Inspect a file and describe its contents.
 pub fn inspect(path: &Path, ks: &KeyStore) -> Result<GameInfo> {
-    let mut f = File::open(path)?;
-    let size = f.metadata()?.len();
+    let size = std::fs::metadata(path)?.len();
+    let Input { reader: mut f, len, compressed } = open_input(path)?;
     let format = detect(&mut f)?;
     let mut info = GameInfo {
         path: path.display().to_string(),
         format,
         size,
+        compressed,
+        uncompressed_size: len,
         title_id: String::new(),
         title_type: String::new(),
         product_code: String::new(),
@@ -154,7 +197,7 @@ pub fn inspect(path: &Path, ks: &KeyStore) -> Result<GameInfo> {
             tid = s.header.program_id;
             info.product_code = s.header.product_code.clone();
             info.version = s.version;
-            info.contents.push(content_info(0, size, &s, false));
+            info.contents.push(content_info(0, len, &s, false));
             info.missing = s.missing;
             info.smdh = s.smdh;
         }

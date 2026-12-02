@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { displayTitle, formatSize, publisher } from "./api";
+  import { displayTitle, formatLabel, formatSize, publisher } from "./api";
   import { lang, t, type Key } from "./i18n.svelte";
   import type { Item } from "./queue.svelte";
 
@@ -17,7 +17,7 @@
       {#if info?.smdh?.icon}
         <img src={info.smdh.icon} alt="" width="96" height="96" />
       {:else}
-        <div class="noicon">{info?.format.toUpperCase() ?? "?"}</div>
+        <div class="noicon">{formatLabel(info)}</div>
       {/if}
       <h2 class="selectable">{displayTitle(info, lang()) || item.name}</h2>
       {#if publisher(info, lang())}<p class="muted">{publisher(info, lang())}</p>{/if}
@@ -30,7 +30,8 @@
         <dt>{t("type")}</dt><dd>{t(typeKey[info.title_type] ?? "typeOther")}</dd>
         {#if info.version !== null}<dt>{t("version")}</dt><dd>v{info.version}</dd>{/if}
         {#if info.smdh?.regions.length}<dt>{t("region")}</dt><dd>{info.smdh.regions.join(", ")}</dd>{/if}
-        <dt>{t("format")}</dt><dd>{info.format.toUpperCase()} · {formatSize(info.size)}</dd>
+        <dt>{t("format")}</dt><dd>{formatLabel(info)} · {formatSize(info.size)}</dd>
+        {#if info.compressed}<dt>{t("compressed")}</dt><dd>{formatSize(info.uncompressed_size)} → {Math.round((100 * info.size) / info.uncompressed_size)}%</dd>{/if}
       </dl>
 
       <h3>{t("contents")}</h3>

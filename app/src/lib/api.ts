@@ -7,7 +7,7 @@ export interface AppTitle { lang: string; short: string; long: string; publisher
 export interface Smdh { titles: AppTitle[]; regions: string[]; icon: string | null }
 export interface ContentInfo { index: number; kind: string; size: number; crypto: string; seed: boolean; cia_encrypted: boolean }
 export interface GameInfo {
-  path: string; format: Format; size: number; title_id: string; title_type: string; product_code: string;
+  path: string; format: Format; size: number; compressed: boolean; uncompressed_size: number; title_id: string; title_type: string; product_code: string;
   version: number | null; smdh: Smdh | null; encrypted: boolean; contents: ContentInfo[]; missing: string[];
 }
 export interface Entry { path: string; info: GameInfo | null; error: string | null }
@@ -21,13 +21,18 @@ export const api = {
   keysFolder: () => invoke<string>("keys_folder"),
   reloadKeys: () => invoke<KeyStatus>("reload_keys"),
   importKeys: (paths: string[]) => invoke<KeyStatus>("import_keys", { paths }),
-  defaultOutput: (path: string, format: Format, target: TargetKind, decrypt: boolean, outDir: string) =>
-    invoke<string>("default_output", { path, format, target, decrypt, outDir }),
-  startJob: (id: number, input: string, output: string, target: TargetKind, decrypt: boolean) =>
-    invoke<void>("start_job", { id, input, output, target, decrypt }),
+  defaultOutput: (path: string, format: Format, target: TargetKind, decrypt: boolean, compress: boolean, outDir: string) =>
+    invoke<string>("default_output", { path, format, target, decrypt, compress, outDir }),
+  startJob: (id: number, input: string, output: string, target: TargetKind, decrypt: boolean, compress: boolean) =>
+    invoke<void>("start_job", { id, input, output, target, decrypt, compress }),
   cancelJob: (id: number) => invoke<void>("cancel_job", { id }),
   initialPaths: () => invoke<string[]>("initial_paths"),
 };
+
+export function formatLabel(info: GameInfo | null): string {
+  if (!info) return "?";
+  return (info.compressed ? "Z" : "") + info.format.toUpperCase();
+}
 
 export function formatSize(n: number): string {
   const u = ["B", "KB", "MB", "GB"];

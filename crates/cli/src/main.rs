@@ -42,6 +42,21 @@ enum Cmd {
         /// Also remove encryption
         #[arg(short, long)]
         decrypt: bool,
+        /// Write an Azahar compressed file (.zcci/.zcia/.zcxi)
+        #[arg(short = 'z', long)]
+        compress: bool,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Compress titles for Azahar (.zcci/.zcia/.zcxi)
+    Compress {
+        files: Vec<PathBuf>,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// Decompress .zcci/.zcia/.zcxi files
+    Decompress {
+        files: Vec<PathBuf>,
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
@@ -69,7 +84,7 @@ fn run_convert(files: &[PathBuf], o: ConvertOptions, outdir: Option<&Path>, ks: 
         };
         let mut out = output_name(input, info.format, o);
         if let Some(d) = outdir { out = d.join(out.file_name().unwrap()); }
-        let pb = ProgressBar::new(info.size);
+        let pb = ProgressBar::new(info.uncompressed_size);
         pb.set_style(ProgressStyle::with_template("{msg} [{bar:30}] {percent:>3}% {bytes_per_sec}").unwrap().progress_chars("=> "));
         pb.set_message(input.file_name().unwrap().to_string_lossy().to_string());
         let mut cb = |done: u64, total: u64| { pb.set_length(total.max(1)); pb.set_position(done); true };
@@ -100,7 +115,8 @@ fn main() -> Result<()> {
                     Ok(i) if json => println!("{}", serde_json::to_string_pretty(&i)?),
                     Ok(i) => {
                         let name = i.smdh.as_ref().and_then(|s| s.titles.iter().find(|t| t.lang == "en").or(s.titles.first())).map(|t| t.short.clone()).unwrap_or_default();
-                        println!("{}\n  {} · {} · {} · {}{}", i.path, name, i.format.extension().to_uppercase(), i.title_id, i.product_code,
+                        let ext = if i.compressed { i.format.compressed_extension() } else { i.format.extension() };
+                        println!("{}\n  {} · {} · {} · {}{}", i.path, name, ext.to_uppercase(), i.title_id, i.product_code,
                             i.version.map(|v| format!(" · v{v}")).unwrap_or_default());
                         for c in &i.contents {
                             println!("  [{}] {} {:>10} bytes  crypto: {}{}{}", c.index, c.kind, c.size, c.crypto, if c.seed { " +seed" } else { "" }, if c.cia_encrypted { " +titlekey" } else { "" });
@@ -111,11 +127,19 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Decrypt { files, output } => run_convert(&files, ConvertOptions { target: Target::Same, decrypt: true }, output.as_deref(), &ks)?,
-        Cmd::Convert { files, to, decrypt, output } => {
-            let target = match to { To::Cia => Target::Cia, To::Cci => Target::Cci, To::Same => Target::Same };
-            run_convert(&files, ConvertOptions { target, decrypt }, output.as_deref(), &ks)?
+        Cmd::Decrypt { files, output } => {
+            // Keep compressed inputs compressed.
+            for f in &files {
+                let z = inspect(f, &ks).map(|i| i.compressed).unwrap_or(false);
+                run_convert(std::slice::from_ref(f), ConvertOptions { target: Target::Same, decrypt: true, compress: z }, output.as_deref(), &ks)?;
+            }
         }
+        Cmd::Convert { files, to, decrypt, compress, output } => {
+            let target = match to { To::Cia => Target::Cia, To::Cci => Target::Cci, To::Same => Target::Same };
+            run_convert(&files, ConvertOptions { target, decrypt, compress }, output.as_deref(), &ks)?
+        }
+        Cmd::Compress { files, output } => run_convert(&files, ConvertOptions { target: Target::Same, decrypt: false, compress: true }, output.as_deref(), &ks)?,
+        Cmd::Decompress { files, output } => run_convert(&files, ConvertOptions { target: Target::Same, decrypt: false, compress: false }, output.as_deref(), &ks)?,
     }
     Ok(())
 }

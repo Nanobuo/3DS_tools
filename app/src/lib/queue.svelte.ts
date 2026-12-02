@@ -11,6 +11,7 @@ export interface Item {
   info: GameInfo | null;
   target: TargetKind;
   decrypt: boolean;
+  compress: boolean;
   status: Status;
   progress: number;
   output: string | null;
@@ -26,14 +27,15 @@ function basename(p: string) {
 }
 
 export function isNoop(it: Item) {
-  return !it.decrypt && (it.target === "same" || it.target === it.info?.format);
+  const sameFormat = it.target === "same" || it.target === it.info?.format;
+  return !it.decrypt && sameFormat && it.compress === !!it.info?.compressed;
 }
 
 export async function addPaths(paths: string[]) {
   if (!paths.length) return;
   const placeholder: Item = {
     id: nextId++, path: paths[0], name: basename(paths[0]), info: null,
-    target: settings.target, decrypt: settings.decrypt, status: "analyzing", progress: 0, output: null, message: null,
+    target: settings.target, decrypt: settings.decrypt, compress: settings.compress, status: "analyzing", progress: 0, output: null, message: null,
   };
   queue.items.push(placeholder);
   try {
@@ -43,7 +45,7 @@ export async function addPaths(paths: string[]) {
       .filter((e) => !known.has(e.path) || e.path === placeholder.path)
       .map((e) => ({
         id: nextId++, path: e.path, name: basename(e.path), info: e.info,
-        target: settings.target, decrypt: settings.decrypt,
+        target: settings.target, decrypt: settings.decrypt, compress: settings.compress,
         status: e.info ? "idle" : "error", progress: 0, output: null, message: e.error,
       }));
     const idx = queue.items.findIndex((i) => i.id === placeholder.id);
@@ -122,9 +124,9 @@ export async function start() {
       it.progress = 0;
       current = it.id;
       try {
-        const out = await api.defaultOutput(it.path, it.info.format, it.target, it.decrypt, settings.outDir);
+        const out = await api.defaultOutput(it.path, it.info.format, it.target, it.decrypt, it.compress, settings.outDir);
         const done = new Promise<JobDone>((r) => waiters.set(it.id, r));
-        await api.startJob(it.id, it.path, out, it.target, it.decrypt);
+        await api.startJob(it.id, it.path, out, it.target, it.decrypt, it.compress);
         const res = await done;
         if (res.cancelled) it.status = "cancelled";
         else if (res.error) { it.status = "error"; it.message = res.error; }

@@ -3,7 +3,7 @@
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { open } from "@tauri-apps/plugin-dialog";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
-  import { api, displayTitle, formatSize, type KeyStatus } from "./lib/api";
+  import { api, displayTitle, formatLabel, formatSize, type KeyStatus } from "./lib/api";
   import { lang, t, type Key } from "./lib/i18n.svelte";
   import { settings, saveSettings, type TargetKind } from "./lib/settings.svelte";
   import { queue, addPaths, remove, clearAll, clearFinished, initEvents, start, stop, reinspect, isNoop, type Item } from "./lib/queue.svelte";
@@ -29,7 +29,7 @@
   onMount(() => {
     initEvents();
     api.keyStatus().then((k) => (keys = k));
-    api.initialPaths().then((p) => p.length && add(p));
+    api.initialPaths().then((p) => { if (p.length) add(p); });
     if (settings.autoUpdate) checkForUpdates(true);
     const un = getCurrentWebview().onDragDropEvent((e) => {
       if (e.payload.type === "enter" || e.payload.type === "over") dragging = true;
@@ -56,7 +56,7 @@
   }
 
   async function pickFiles() {
-    const f = await open({ multiple: true, filters: [{ name: "3DS", extensions: ["3ds", "cci", "cia", "cxi", "cfa"] }] });
+    const f = await open({ multiple: true, filters: [{ name: "3DS", extensions: ["3ds", "cci", "cia", "cxi", "cfa", "zcci", "zcia", "zcxi"] }] });
     if (f?.length) add(f);
   }
 
@@ -70,6 +70,7 @@
       if (i.status !== "running" && i.status !== "queued") {
         i.target = settings.target;
         i.decrypt = settings.decrypt;
+        i.compress = settings.compress;
         if (i.status === "done") i.status = "idle";
       }
     }
@@ -140,7 +141,7 @@
               {#if it.info?.smdh?.icon}
                 <img src={it.info.smdh.icon} alt="" width="40" height="40" />
               {:else}
-                <div class="noicon">{it.info?.format.toUpperCase() ?? "…"}</div>
+                <div class="noicon">{it.info ? formatLabel(it.info) : "…"}</div>
               {/if}
               <div class="name">
                 <div class="title">{displayTitle(it.info, lang()) || it.name}</div>
@@ -148,7 +149,7 @@
                   {#if it.info}{it.info.title_id} · {formatSize(it.info.size)}{:else}{it.name}{/if}
                 </div>
               </div>
-              <span class="badge">{it.info?.format.toUpperCase() ?? "?"}</span>
+              <span class="badge" class:z={it.info?.compressed}>{formatLabel(it.info)}</span>
               <span class="lock" title={it.info?.encrypted ? t("encrypted") : t("decrypted")}>
                 {it.info ? (it.info.encrypted ? "🔒" : "🔓") : ""}
               </span>
@@ -159,6 +160,7 @@
                   {#each targets as o}<option value={o.v}>{t(o.k)}</option>{/each}
                 </select>
                 <label class="small"><input type="checkbox" bind:checked={it.decrypt} onchange={() => rowChanged(it)} disabled={!it.info || it.status === "running" || it.status === "queued"} /> {t("decrypt")}</label>
+                <label class="small" title={t("compressHint")}><input type="checkbox" bind:checked={it.compress} onchange={() => rowChanged(it)} disabled={!it.info || it.status === "running" || it.status === "queued"} /> {t("compress")}</label>
               </div>
               <div class="status">
                 {#if it.status === "running"}
@@ -199,6 +201,7 @@
       {#each targets as o}<option value={o.v}>{t(o.k)}</option>{/each}
     </select>
     <label><input type="checkbox" bind:checked={settings.decrypt} onchange={saveSettings} /> {t("decrypt")}</label>
+    <label title={t("compressHint")}><input type="checkbox" bind:checked={settings.compress} onchange={saveSettings} /> {t("compress")}</label>
     <button onclick={applyAll} disabled={!queue.items.length}>{t("applyAll")}</button>
     {#if queue.running}
       <button class="primary stop" onclick={stop}>■ {t("stop")}</button>
@@ -269,6 +272,7 @@
   .name { min-width: 0; }
   .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .name .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge.z { background: var(--accent-soft); color: var(--accent); }
   .badge { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px; background: var(--surface-2); }
   .arrow { color: var(--muted); }
   .opts { display: flex; align-items: center; gap: 8px; }

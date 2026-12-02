@@ -177,7 +177,7 @@ impl Cia {
         head.len() >= 0x20 && u32le(head, 0) as u64 == HEADER_SIZE && u16::from_le_bytes([head[4], head[5]]) == 0
     }
 
-    pub fn parse<R: Read + Seek>(r: &mut R) -> Result<Self> {
+    pub fn parse<R: Read + Seek + ?Sized>(r: &mut R) -> Result<Self> {
         let header = read_at(r, 0, HEADER_SIZE as usize)?;
         if !Self::is_cia(&header) { return invalid("CIA", "bad header"); }
         let cert_size = u32le(&header, 0x08) as u64;

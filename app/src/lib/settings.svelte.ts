@@ -5,10 +5,11 @@ interface Settings {
   outDir: string;
   target: TargetKind;
   decrypt: boolean;
+  compress: boolean;
   autoUpdate: boolean;
 }
 
-const defaults: Settings = { lang: "auto", outDir: "", target: "cia", decrypt: true, autoUpdate: true };
+const defaults: Settings = { lang: "auto", outDir: "", target: "cia", decrypt: true, compress: false, autoUpdate: true };
 
 function load(): Settings {
   try {

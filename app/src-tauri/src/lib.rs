@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-const EXTENSIONS: [&str; 5] = ["3ds", "cci", "cia", "cxi", "cfa"];
+const EXTENSIONS: [&str; 8] = ["3ds", "cci", "cia", "cxi", "cfa", "zcci", "zcia", "zcxi"];
 
 #[derive(Default)]
 struct AppState {
@@ -133,8 +133,8 @@ fn import_keys(app: AppHandle, state: State<'_, AppState>, paths: Vec<String>) -
 }
 
 #[tauri::command]
-fn default_output(path: String, format: ctr_core::Format, target: Target, decrypt: bool, out_dir: Option<String>) -> String {
-    let mut out = output_name(Path::new(&path), format, ConvertOptions { target, decrypt });
+fn default_output(path: String, format: ctr_core::Format, target: Target, decrypt: bool, compress: bool, out_dir: Option<String>) -> String {
+    let mut out = output_name(Path::new(&path), format, ConvertOptions { target, decrypt, compress });
     if let Some(d) = out_dir.filter(|d| !d.is_empty()) {
         out = Path::new(&d).join(out.file_name().unwrap());
     }
@@ -144,7 +144,8 @@ fn default_output(path: String, format: ctr_core::Format, target: Target, decryp
 /// Start a conversion in the background. Progress is reported with `job-progress` and
 /// completion with `job-done` events.
 #[tauri::command]
-fn start_job(app: AppHandle, state: State<'_, AppState>, id: u32, input: String, output: String, target: Target, decrypt: bool) {
+#[allow(clippy::too_many_arguments)]
+fn start_job(app: AppHandle, state: State<'_, AppState>, id: u32, input: String, output: String, target: Target, decrypt: bool, compress: bool) {
     let cancel = Arc::new(AtomicBool::new(false));
     state.jobs.lock().unwrap().insert(id, cancel.clone());
     let ks = state.keys.lock().unwrap().clone();
@@ -157,7 +158,7 @@ fn start_job(app: AppHandle, state: State<'_, AppState>, id: u32, input: String,
             }
             !cancel.load(Ordering::Relaxed)
         };
-        let res = convert(Path::new(&input), Path::new(&output), ConvertOptions { target, decrypt }, &ks, &mut Progress::new(&mut cb));
+        let res = convert(Path::new(&input), Path::new(&output), ConvertOptions { target, decrypt, compress }, &ks, &mut Progress::new(&mut cb));
         app.state::<AppState>().jobs.lock().unwrap().remove(&id);
         let done = match res {
             Ok(()) => JobDone { id, output: Some(output), error: None, cancelled: false },

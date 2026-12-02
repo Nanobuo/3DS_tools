@@ -96,7 +96,8 @@ fn decrypted_form(plain: &[u8]) -> Vec<u8> {
     d
 }
 
-fn opts(target: Target, decrypt: bool) -> ConvertOptions { ConvertOptions { target, decrypt } }
+fn opts(target: Target, decrypt: bool) -> ConvertOptions { ConvertOptions { target, decrypt, compress: false } }
+fn zopts(target: Target, decrypt: bool) -> ConvertOptions { ConvertOptions { target, decrypt, compress: true } }
 
 fn run(input: &Path, output: &Path, o: ConvertOptions, ks: &KeyStore) -> ctr_core::Result<()> {
     convert(input, output, o, ks, &mut ctr_core::Progress::none())
@@ -252,4 +253,60 @@ fn decrypt_title_key_encrypted_cia() {
     let h = Sha256::digest(&expected[0x200..0x600]);
     expected[0x160..0x180].copy_from_slice(&h);
     assert_eq!(content, &expected[..]);
+}
+
+#[test]
+fn z3ds_compression_pipeline() {
+    let ks = keystore();
+    let dir = tempfile::tempdir().unwrap();
+    let plain = plain_ncch(0x01, false, true);
+    let mut enc = plain.clone();
+    encrypt_in_place(&mut enc, &ks).unwrap();
+    let cxi = dir.path().join("g.cxi");
+    std::fs::write(&cxi, &enc).unwrap();
+    let cci = dir.path().join("g.cci");
+    run(&cxi, &cci, opts(Target::Cci, false), &ks).unwrap();
+    let cci_bytes = std::fs::read(&cci).unwrap();
+
+    // Compress only: header, magic, metadata.
+    let zcci = dir.path().join("g.zcci");
+    run(&cci, &zcci, zopts(Target::Same, false), &ks).unwrap();
+    let z = std::fs::read(&zcci).unwrap();
+    assert_eq!(&z[0..8], b"Z3DSNCSD");
+    let mut r = ctr_core::z3ds::Reader::new(std::io::Cursor::new(z)).unwrap();
+    let meta = r.metadata().unwrap();
+    let names: Vec<_> = meta.iter().map(|m| m.0.as_str()).collect();
+    assert!(names.contains(&"compressor") && names.contains(&"titleinfo") && names.contains(&"maxframesize"));
+    let ti = &meta.iter().find(|m| m.0 == "titleinfo").unwrap().1;
+    assert_eq!(u64::from_le_bytes(ti[0..8].try_into().unwrap()), PID);
+
+    // Inspect sees through the compression.
+    let info = inspect(&zcci, &ks).unwrap();
+    assert!(info.compressed && info.format == Format::Cci && info.uncompressed_size == cci_bytes.len() as u64);
+    assert_eq!(info.smdh.as_ref().unwrap().titles[0].short, "Test Game");
+
+    // Decompress only gives the original bytes back.
+    let back = dir.path().join("back.cci");
+    run(&zcci, &back, opts(Target::Same, false), &ks).unwrap();
+    assert_eq!(std::fs::read(&back).unwrap(), cci_bytes);
+
+    // Compressed + encrypted CCI -> decrypted, compressed CIA.
+    let zcia = dir.path().join("g.zcia");
+    run(&zcci, &zcia, zopts(Target::Cia, true), &ks).unwrap();
+    assert!(!dir.path().join("g.part.raw").exists());
+    let info = inspect(&zcia, &ks).unwrap();
+    assert!(info.compressed && info.format == Format::Cia && !info.encrypted);
+    let mut r = ctr_core::z3ds::Reader::new(std::fs::File::open(&zcia).unwrap()).unwrap();
+    assert_eq!(&r.header.underlying, b"CIA\0");
+    assert!(r.metadata().unwrap().iter().any(|m| m.0 == "smdh" && m.1.len() == 0x36C0));
+
+    // Same result as converting without compression, then decompressing.
+    let cia = dir.path().join("g.cia");
+    run(&cci, &cia, opts(Target::Cia, true), &ks).unwrap();
+    let plain_cia = dir.path().join("plain.cia");
+    run(&zcia, &plain_cia, opts(Target::Same, false), &ks).unwrap();
+    assert_eq!(std::fs::read(&plain_cia).unwrap(), std::fs::read(&cia).unwrap());
+
+    // Nothing to do.
+    assert!(run(&zcci, &dir.path().join("x.zcci"), zopts(Target::Same, false), &ks).is_err());
 }

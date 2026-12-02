@@ -2,7 +2,8 @@
 use crate::cia::{self, Chunk, Cia, Ticket, Tmd, TYPE_ENCRYPTED};
 use crate::crypto::{CbcReader, Key};
 use crate::error::{Error, Result};
-use crate::info::{detect, title_type, Format, ReadSeek};
+use crate::info::{detect, open_input, title_type, Format, Input, ReadSeek};
+use crate::z3ds;
 use crate::keys::KeyStore;
 use crate::ncch::{self, NcchHeader, NcchOptions, CHUNK};
 use crate::ncsd::{self, NcsdHeader, FIRST_PARTITION_OFFSET};
@@ -28,6 +29,9 @@ pub struct ConvertOptions {
     pub target: Target,
     /// Remove all encryption (required by Azahar/Citra).
     pub decrypt: bool,
+    /// Write an Azahar Z3DS compressed file (.zcci/.zcia/.zcxi).
+    #[serde(default)]
+    pub compress: bool,
 }
 
 /// One NCCH to be copied out of the input file.
@@ -40,7 +44,7 @@ struct Source {
 }
 
 impl Source {
-    fn open<'a>(&self, f: &'a mut File) -> Box<dyn ReadSeek + 'a> {
+    fn open<'a>(&self, f: &'a mut dyn ReadSeek) -> Box<dyn ReadSeek + 'a> {
         let sub = SubReader::new(f, self.offset, self.size);
         match self.cbc {
             Some((k, iv)) => Box::new(CbcReader::new(sub, k, iv, self.size)),
@@ -51,70 +55,64 @@ impl Source {
 
 /// Default output file name for a conversion.
 pub fn output_name(input: &Path, format: Format, opts: ConvertOptions) -> PathBuf {
-    let ext = match opts.target {
-        Target::Same => format.extension(),
-        Target::Cia => "cia",
-        Target::Cci => "cci",
-    };
+    let target = target_format(format, opts.target);
+    let ext = if opts.compress { target.compressed_extension() } else { target.extension() };
     let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("output");
     let suffix = if opts.decrypt { ".decrypted" } else { "" };
     input.with_file_name(format!("{stem}{suffix}.{ext}"))
 }
 
-/// Convert / decrypt `input` into `output`. The result is written to a temporary file
-/// and renamed on success.
+fn target_format(format: Format, target: Target) -> Format {
+    match target {
+        Target::Same => format,
+        Target::Cia => Format::Cia,
+        Target::Cci => Format::Cci,
+    }
+}
+
+/// Convert / decrypt / (de)compress `input` into `output`. The result is written to a
+/// temporary file and renamed on success.
 pub fn convert(input: &Path, output: &Path, opts: ConvertOptions, ks: &KeyStore, progress: &mut Progress) -> Result<()> {
     if let (Ok(a), Ok(b)) = (fs::canonicalize(input), fs::canonicalize(output)) {
         if a == b { return Err(Error::Invalid("output", "same as input".into())); }
     }
-    let mut f = File::open(input)?;
+    let Input { reader: mut f, len, compressed } = open_input(input)?;
     let format = detect(&mut f)?;
-    let target = match (opts.target, format) {
-        (Target::Same, _) => format,
-        (Target::Cia, _) => Format::Cia,
-        (Target::Cci, _) => Format::Cci,
-    };
-    if target == format && !opts.decrypt {
+    let target = target_format(format, opts.target);
+    let transform = target != format || opts.decrypt;
+    if !transform && opts.compress == compressed {
         return Err(Error::Invalid("options", "nothing to do: same format without decryption".into()));
     }
     let tmp = output.with_extension("part");
+    let plain_tmp = output.with_extension("part.raw");
     let result = (|| -> Result<()> {
-        let mut out = BufWriter::with_capacity(1 << 20, File::create(&tmp)?);
-        match (format, target) {
-            (Format::Cci, Format::Cci) => decrypt_cci(&mut f, &mut out, ks, progress)?,
-            (Format::Cia, Format::Cia) => decrypt_cia(&mut f, &mut out, ks, progress)?,
-            (Format::Cxi | Format::Cfa, Format::Cxi | Format::Cfa) => {
-                let size = f.metadata()?.len();
-                progress.set_total(size);
-                let o = NcchOptions { decrypt: true, sd_flag: None };
-                ncch::process(&mut f, size, &mut out, ks, o, progress)?;
+        if !transform {
+            // Pure (de)compression.
+            progress.set_total(len);
+            f.seek(SeekFrom::Start(0))?;
+            let mut out = BufWriter::with_capacity(1 << 20, File::create(&tmp)?);
+            if opts.compress {
+                compress_to(&mut *f, len, format, &mut out, progress)?;
+            } else {
+                copy_raw(&mut *f, len, &mut out, None, progress)?;
             }
-            (_, Format::Cia) => {
-                let srcs = sources(&mut f, format, ks)?;
-                let srcs: Vec<_> = srcs.into_iter().filter(|s| s.index <= 2).collect();
-                build_cia(&mut f, &srcs, opts.decrypt, ks, &mut out, progress)?;
-            }
-            (_, Format::Cci) => {
-                let (srcs, version) = match format {
-                    Format::Cia => {
-                        let cia = Cia::parse(&mut f)?;
-                        let tt = title_type(cia.tmd.title_id);
-                        if tt != "game" && tt != "demo" && tt != "system-app" {
-                            return Err(Error::Unsupported(format!("converting a {tt} CIA to CCI (only games can be cartridge images)")));
-                        }
-                        (sources(&mut f, format, ks)?, cia.tmd.version)
-                    }
-                    _ => (sources(&mut f, format, ks)?, 0),
-                };
-                if srcs.iter().any(|s| s.index > 7) {
-                    return Err(Error::Unsupported("contents with index > 7 cannot be stored in a CCI".into()));
-                }
-                build_cci(&mut f, &srcs, version, opts.decrypt, ks, &mut out, progress)?;
-            }
-            _ => unreachable!(),
+            return finish(out);
         }
-        out.flush()?;
-        out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+        let dest = if opts.compress { &plain_tmp } else { &tmp };
+        if opts.compress { progress.set_phases(2); }
+        let mut out = BufWriter::with_capacity(1 << 20, File::create(dest)?);
+        transform_to(&mut *f, len, format, target, opts.decrypt, ks, &mut out, progress)?;
+        finish(out)?;
+        if opts.compress {
+            progress.next_phase();
+            let mut src = File::open(&plain_tmp)?;
+            let plen = src.metadata()?.len();
+            progress.set_total(plen);
+            let mut out = BufWriter::with_capacity(1 << 20, File::create(&tmp)?);
+            compress_to(&mut src, plen, target, &mut out, progress)?;
+            finish(out)?;
+            let _ = fs::remove_file(&plain_tmp);
+        }
         Ok(())
     })();
     match result {
@@ -124,17 +122,104 @@ pub fn convert(input: &Path, output: &Path, opts: ConvertOptions, ks: &KeyStore,
         }
         Err(e) => {
             let _ = fs::remove_file(&tmp);
+            let _ = fs::remove_file(&plain_tmp);
             Err(e)
         }
     }
 }
 
-fn sources(f: &mut File, format: Format, ks: &KeyStore) -> Result<Vec<Source>> {
-    Ok(match format {
-        Format::Cxi | Format::Cfa => {
-            let size = f.metadata()?.len();
-            vec![Source { index: 0, offset: 0, size, cbc: None }]
+fn finish(out: BufWriter<File>) -> Result<()> {
+    out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transform_to<W: Write + Seek>(f: &mut dyn ReadSeek, len: u64, format: Format, target: Format, decrypt: bool, ks: &KeyStore, out: &mut W, progress: &mut Progress) -> Result<()> {
+    match (format, target) {
+        (Format::Cci, Format::Cci) => decrypt_cci(f, len, out, ks, progress),
+        (Format::Cia, Format::Cia) => decrypt_cia(f, out, ks, progress),
+        (Format::Cxi | Format::Cfa, Format::Cxi | Format::Cfa) => {
+            progress.set_total(len);
+            let o = NcchOptions { decrypt, sd_flag: None };
+            ncch::process(f, len, out, ks, o, progress)?;
+            Ok(())
         }
+        (_, Format::Cia) => {
+            let srcs = sources(f, len, format, ks)?;
+            let srcs: Vec<_> = srcs.into_iter().filter(|s| s.index <= 2).collect();
+            build_cia(f, &srcs, decrypt, ks, out, progress)
+        }
+        (_, Format::Cci) => {
+            let (srcs, version) = match format {
+                Format::Cia => {
+                    let cia = Cia::parse(f)?;
+                    let tt = title_type(cia.tmd.title_id);
+                    if tt != "game" && tt != "demo" && tt != "system-app" {
+                        return Err(Error::Unsupported(format!("converting a {tt} CIA to CCI (only games can be cartridge images)")));
+                    }
+                    (sources(f, len, format, ks)?, cia.tmd.version)
+                }
+                _ => (sources(f, len, format, ks)?, 0),
+            };
+            if srcs.iter().any(|s| s.index > 7) {
+                return Err(Error::Unsupported("contents with index > 7 cannot be stored in a CCI".into()));
+            }
+            build_cci(f, &srcs, version, decrypt, ks, out, progress)
+        }
+        _ => unreachable!(),
+    }
+}
+
+/// Compress an uncompressed title into a Z3DS file with Azahar's metadata.
+fn compress_to<W: Write + Seek>(src: &mut dyn ReadSeek, len: u64, format: Format, out: &mut W, progress: &mut Progress) -> Result<()> {
+    let frame = if format == Format::Cia { z3ds::CIA_FRAME_SIZE } else { z3ds::FRAME_SIZE };
+    let mut meta: Vec<(&str, Vec<u8>)> = vec![
+        ("compressor", format!("3DS Tools {}", env!("CARGO_PKG_VERSION")).into_bytes()),
+        ("date", z3ds::utc_now().into_bytes()),
+        ("maxframesize", frame.to_string().into_bytes()),
+    ];
+    if let Ok((info, smdh)) = title_info(src, format) {
+        meta.push(("titleinfo", info));
+        if let Some(s) = smdh { meta.push(("smdh", s)); }
+    }
+    src.seek(SeekFrom::Start(0))?;
+    z3ds::compress(src, len, out, format.z3ds_magic(), frame, &meta, progress)
+}
+
+/// Azahar's `titleinfo` metadata (tid u64, size u64, version u16, unused u16, type u32)
+/// and, for CIAs, the SMDH.
+fn title_info(f: &mut dyn ReadSeek, format: Format) -> Result<(Vec<u8>, Option<Vec<u8>>)> {
+    let (tid, size, version, kind, smdh) = match format {
+        Format::Cia => {
+            let cia = Cia::parse(f)?;
+            let size = cia.contents.iter().map(|c| c.chunk.size).sum();
+            let kind = crate::util::u32be(&cia.tmd.raw, cia.tmd.hdr + 0x54);
+            let smdh = if cia.meta_size >= 0x3AC0 { read_at(f, cia.meta_off + 0x400, 0x36C0).ok() } else { None };
+            (cia.tmd.title_id, size, cia.tmd.version, kind, smdh)
+        }
+        _ => {
+            let off = if format == Format::Cci {
+                NcsdHeader::parse(&read_at(f, 0, 0x200)?)?.partitions.iter().find(|p| p.index == 0).map(|p| p.offset).unwrap_or(0)
+            } else {
+                0
+            };
+            let h = read_at(f, off, 0x200)?;
+            let n = NcchHeader::parse(&h)?;
+            let unit = MEDIA_UNIT << h[0x188 + 6].min(16);
+            (n.program_id, u32le(&h, 0x104) as u64 * unit, n.version, 0, None)
+        }
+    };
+    let mut b = vec![0u8; 0x18];
+    b[0..8].copy_from_slice(&tid.to_le_bytes());
+    b[8..16].copy_from_slice(&size.to_le_bytes());
+    b[16..18].copy_from_slice(&version.to_le_bytes());
+    b[20..24].copy_from_slice(&kind.to_le_bytes());
+    Ok((b, smdh))
+}
+
+fn sources(f: &mut dyn ReadSeek, len: u64, format: Format, ks: &KeyStore) -> Result<Vec<Source>> {
+    Ok(match format {
+        Format::Cxi | Format::Cfa => vec![Source { index: 0, offset: 0, size: len, cbc: None }],
         Format::Cci => {
             let h = NcsdHeader::parse(&read_at(f, 0, 0x200)?)?;
             h.partitions.iter().map(|p| Source { index: p.index as u16, offset: p.offset, size: p.size, cbc: None }).collect()
@@ -169,8 +254,7 @@ fn copy_raw<R: Read + ?Sized, W: Write + ?Sized>(r: &mut R, mut n: u64, w: &mut 
     Ok(())
 }
 
-fn decrypt_cci<W: Write>(f: &mut File, out: &mut W, ks: &KeyStore, progress: &mut Progress) -> Result<()> {
-    let len = f.metadata()?.len();
+fn decrypt_cci<W: Write>(f: &mut dyn ReadSeek, len: u64, out: &mut W, ks: &KeyStore, progress: &mut Progress) -> Result<()> {
     progress.set_total(len);
     let h = NcsdHeader::parse(&read_at(f, 0, 0x200)?)?;
     let mut parts = h.partitions.clone();
@@ -203,7 +287,7 @@ fn process_content<W: Write + ?Sized>(r: &mut dyn ReadSeek, size: u64, out: &mut
     }
 }
 
-fn decrypt_cia<W: Write + Seek>(f: &mut File, out: &mut W, ks: &KeyStore, progress: &mut Progress) -> Result<()> {
+fn decrypt_cia<W: Write + Seek>(f: &mut dyn ReadSeek, out: &mut W, ks: &KeyStore, progress: &mut Progress) -> Result<()> {
     let cia = Cia::parse(f)?;
     let key = cia.title_key(ks)?;
     progress.set_total(cia.content_size);
@@ -241,7 +325,7 @@ fn decrypt_cia<W: Write + Seek>(f: &mut File, out: &mut W, ks: &KeyStore, progre
     Ok(())
 }
 
-fn build_cia<W: Write + Seek>(f: &mut File, srcs: &[Source], decrypt: bool, ks: &KeyStore, out: &mut W, progress: &mut Progress) -> Result<()> {
+fn build_cia<W: Write + Seek>(f: &mut dyn ReadSeek, srcs: &[Source], decrypt: bool, ks: &KeyStore, out: &mut W, progress: &mut Progress) -> Result<()> {
     let main = srcs.iter().find(|s| s.index == 0).ok_or_else(|| Error::Invalid("input", "no main content (index 0)".into()))?;
     let (title_id, save_size, deps, icon) = {
         let mut r = main.open(f);
@@ -293,7 +377,7 @@ fn build_cia<W: Write + Seek>(f: &mut File, srcs: &[Source], decrypt: bool, ks: 
     Ok(())
 }
 
-fn build_cci<W: Write + Seek>(f: &mut File, srcs: &[Source], version: u16, decrypt: bool, ks: &KeyStore, out: &mut W, progress: &mut Progress) -> Result<()> {
+fn build_cci<W: Write + Seek>(f: &mut dyn ReadSeek, srcs: &[Source], version: u16, decrypt: bool, ks: &KeyStore, out: &mut W, progress: &mut Progress) -> Result<()> {
     if !srcs.iter().any(|s| s.index == 0) {
         return Err(Error::Invalid("input", "no main content (index 0)".into()));
     }
