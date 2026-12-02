@@ -1,0 +1,16 @@
+[package]
+name = "ctr-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "3dstools"
+path = "src/main.rs"
+
+[dependencies]
+ctr-core = { path = "../ctr-core" }
+clap = { version = "4", features = ["derive"] }
+indicatif = "0.17"
+serde_json = "1"
+anyhow = "1"
