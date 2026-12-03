@@ -1,5 +1,6 @@
 //! Cross-check our Z3DS stream against the reference zstd "seekable format" library,
 //! which Azahar uses.
+#![cfg(target_os = "linux")]
 use ctr_core::z3ds::{compress, Reader, FRAME_SIZE};
 use ctr_core::Progress;
 use std::io::{Cursor, Read, Seek, SeekFrom};

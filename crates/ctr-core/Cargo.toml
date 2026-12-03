@@ -3,6 +3,7 @@ name = "ctr-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 aes = "0.8"
@@ -19,4 +20,8 @@ zstd = "0.13"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Reference implementation used by the interop test (links its own copy of zstd,
+# which clashes with zstd-sys on Windows).
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 zstd-seekable = "0.1"

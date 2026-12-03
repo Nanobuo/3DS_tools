@@ -25,7 +25,7 @@ pub fn ctr_xor(key: &Key, ctr: u128, offset: u64, data: &mut [u8]) {
 pub fn cbc_decrypt(key: &Key, iv: &[u8; 16], data: &mut [u8]) {
     assert!(data.len().is_multiple_of(16));
     let mut d = cbc::Decryptor::<Aes128>::new(key.into(), iv.into());
-    for block in data.chunks_exact_mut(16) {
+    for block in data.as_chunks_mut::<16>().0 {
         d.decrypt_block_mut(block.into());
     }
 }
@@ -33,7 +33,7 @@ pub fn cbc_decrypt(key: &Key, iv: &[u8; 16], data: &mut [u8]) {
 pub fn cbc_encrypt(key: &Key, iv: &[u8; 16], data: &mut [u8]) {
     assert!(data.len().is_multiple_of(16));
     let mut e = cbc::Encryptor::<Aes128>::new(key.into(), iv.into());
-    for block in data.chunks_exact_mut(16) {
+    for block in data.as_chunks_mut::<16>().0 {
         e.encrypt_block_mut(block.into());
     }
 }
